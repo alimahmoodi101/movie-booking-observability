@@ -10,18 +10,23 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
+import faults
 from db import init_db, db_cursor
 from metrics import (
     BOOKINGS_TOTAL,
     BOOKING_FAILURES_TOTAL,
     CANCELLATIONS_TOTAL,
     SEATS_HELD_CURRENT,
+    HTTP_REQUESTS_TOTAL,
     HTTP_REQUEST_DURATION,
+    HTTP_IN_FLIGHT,
     PAYMENT_DURATION_HISTOGRAM,
     PAYMENT_DURATION_SUMMARY,
     DEMO_REQUESTS_TOTAL,
 )
 from logging_setup import setup_logging, new_request_id, request_id_ctx, log
+from replica import REPLICA_ID
+from grpc_server import start_grpc_server
 
 HOLD_TTL_SECONDS = 120
 
@@ -35,14 +40,37 @@ _confirm_call_count = 0
 
 setup_logging()
 app = FastAPI(title="Movie Booking API")
-limiter = Limiter(key_func=get_remote_address)
+
+
+def client_ip(request: Request) -> str:
+    """A3: behind Envoy, the connection always comes from Envoy's IP, which
+    would put every user into ONE rate-limit bucket. Envoy adds the real
+    client IP in the X-Forwarded-For header, so we use that when present."""
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return get_remote_address(request)
+
+
+# Rate limit counters are kept in this replica's memory (same as A2).
+# With 3 replicas each one counts separately - see the A3 report.
+limiter = Limiter(key_func=client_ip)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+def _count_held_seats() -> int:
+    with db_cursor() as cur:
+        return cur.execute("SELECT COUNT(*) c FROM seats WHERE status='held'").fetchone()["c"]
 
 
 @app.on_event("startup")
 async def on_startup():
     init_db()
+    # A3: gauge is read from the shared DB at scrape time (was in-memory +/-)
+    SEATS_HELD_CURRENT.set_function(_count_held_seats)
+    # A3: gRPC runs in this same process, so each replica serves HTTP + gRPC
+    app.state.grpc_server = start_grpc_server()
     log("INFO", "app started", fault_enabled=FAULT_ENABLED)
     asyncio.create_task(_hold_expiry_loop())
 
@@ -59,18 +87,43 @@ async def _hold_expiry_loop():
             log("ERROR", "hold expiry loop failed", error=str(e))
 
 
+# Paths that are not application traffic: Prometheus scrapes and Envoy
+# health checks. Not counted in request metrics, not logged, never delayed.
+_INFRA_PATHS = {"/metrics", "/healthz"}
+
+
 @app.middleware("http")
 async def observability_middleware(request: Request, call_next):
-    rid = new_request_id()
+    if request.url.path in _INFRA_PATHS:
+        return await call_next(request)
+
+    # A3: reuse Envoy's request ID so Envoy's log and ours can be joined
+    rid = request.headers.get("x-request-id") or new_request_id()
     token = request_id_ctx.set(rid)
-    start = time.time()
+    in_flight = HTTP_IN_FLIGHT.labels(replica=REPLICA_ID)
+    in_flight.inc()
+    start = time.perf_counter()
+    status = 500
     try:
+        if faults.added_delay_seconds > 0:          # Part D slow-replica fault
+            await asyncio.sleep(faults.added_delay_seconds)
         response = await call_next(request)
+        status = response.status_code
     finally:
-        duration = time.time() - start
-        HTTP_REQUEST_DURATION.labels(endpoint=request.url.path, method=request.method).observe(duration)
+        duration = time.perf_counter() - start
+        in_flight.dec()
+        # route TEMPLATE, e.g. /bookings/{booking_id}/cancel - never the real ID
+        route = request.scope.get("route")
+        endpoint = route.path if route is not None else "unmatched"
+        HTTP_REQUESTS_TOTAL.labels(replica=REPLICA_ID, endpoint=endpoint,
+                                   method=request.method, status=str(status)).inc()
+        HTTP_REQUEST_DURATION.labels(replica=REPLICA_ID, endpoint=endpoint,
+                                     method=request.method).observe(duration)
+        log("INFO", "http request", interface="http", method=request.method,
+            endpoint=endpoint, status=status, duration_ms=round(duration * 1000, 1))
         request_id_ctx.reset(token)
     response.headers["X-Request-ID"] = rid
+    response.headers["X-Replica"] = REPLICA_ID
     return response
 
 
@@ -81,7 +134,19 @@ def metrics():
 
 @app.get("/healthz")
 def healthz():
-    return {"status": "ok"}
+    return {"status": "ok", "replica": REPLICA_ID}
+
+
+# ---------- A3 Part D: slow-replica switch ----------
+# Only meant to be called from inside the container (see admin.py).
+
+@app.post("/admin/delay")
+def set_delay(seconds: float = 0.0):
+    if seconds < 0 or seconds > 10:
+        raise HTTPException(400, "seconds must be between 0 and 10")
+    faults.added_delay_seconds = seconds
+    log("WARNING", "added delay changed", added_delay_seconds=seconds)
+    return {"replica": REPLICA_ID, "added_delay_seconds": seconds}
 
 
 # ---------- Browsing ----------
@@ -116,7 +181,8 @@ class HoldRequest(BaseModel):
 @limiter.limit("5/minute")
 def hold_seats(showtime_id: int, req: HoldRequest, request: Request):
     now = time.time()
-    with db_cursor(commit=True) as cur:
+    # A3: immediate=True -> no other replica can check/hold seats until we finish
+    with db_cursor(commit=True, immediate=True) as cur:
         _expire_stale_holds(cur, now)
 
         placeholders = ",".join("?" for _ in req.seat_ids)
@@ -140,13 +206,12 @@ def hold_seats(showtime_id: int, req: HoldRequest, request: Request):
                 "UPDATE seats SET status='held', held_at=?, held_by=? WHERE id=?",
                 (now, req.user_id, sid),
             )
-        SEATS_HELD_CURRENT.inc(len(req.seat_ids))
         log("INFO", "seats held", showtime_id=showtime_id, seat_ids=req.seat_ids, user_id=req.user_id)
         return {"held_seat_ids": req.seat_ids, "expires_in_seconds": HOLD_TTL_SECONDS}
 
 def _expire_stale_holds(cur, now):
     """Release holds older than HOLD_TTL_SECONDS. Called opportunistically
-    on requests, and also by the background task in worker.py."""
+    on requests, and also by the background task above."""
     stale = cur.execute(
         "SELECT id FROM seats WHERE status='held' AND held_at < ?",
         (now - HOLD_TTL_SECONDS,),
@@ -155,7 +220,6 @@ def _expire_stale_holds(cur, now):
         ids = [r["id"] for r in stale]
         placeholders = ",".join("?" for _ in ids)
         cur.execute(f"UPDATE seats SET status='free', held_at=NULL, held_by=NULL WHERE id IN ({placeholders})", ids)
-        SEATS_HELD_CURRENT.dec(len(ids))
         log("INFO", "seat holds expired", seat_ids=ids)
 
 
@@ -219,7 +283,6 @@ async def confirm_booking(req: ConfirmRequest):
         placeholders = ",".join("?" for _ in req.seat_ids)
         cur.execute(f"UPDATE seats SET status='booked' WHERE id IN ({placeholders})", req.seat_ids)
 
-    SEATS_HELD_CURRENT.dec(len(req.seat_ids))
     BOOKINGS_TOTAL.labels(showtime_id=str(req.showtime_id)).inc()
     log(
         "INFO",

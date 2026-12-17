@@ -2,12 +2,32 @@ filebeat.inputs:
   - type: container
     paths:
       - "/var/lib/docker/containers/*/*.log"
-    parsers:
-      - ndjson:
-          target: ""
-          overwrite_keys: true
-          add_error_key: true
-          expand_keys: true
+
+processors:
+  # A3: adds container.name (e.g. movie-booking-app-2, envoy) to every event
+  - add_docker_metadata: ~
+
+  # A3 fix: the `container` input ignores a `parsers:` section (that option
+  # only exists for the `filestream` input), so our JSON lines were stored
+  # as one long string in `message`. This processor turns that JSON string
+  # into real fields (request_id, replica, log_type, ...).
+  - decode_json_fields:
+      fields: ["message"]
+      target: ""            # put the fields at the top level
+      overwrite_keys: true  # the app's own "message" replaces the raw line
+      add_error_key: true   # non-JSON lines get error.message instead of failing
+
+  # A3: use the time written INSIDE the log line as the event time.
+  # Envoy writes its access log in batches, so the time Docker saw the line
+  # can be seconds later than the request; the line's own `time` is exact.
+  - timestamp:
+      field: time
+      layouts:
+        - '2006-01-02T15:04:05Z07:00'
+      test:
+        - '2026-11-08T21:49:49.310Z'
+      ignore_missing: true
+      ignore_failure: true
 
 output.elasticsearch:
   hosts: ["elasticsearch:9200"]

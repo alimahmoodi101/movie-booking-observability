@@ -1,0 +1,44 @@
+syntax = "proto3";
+
+package booking;
+
+service BookingService {
+  // A2: hold seats (a write)
+  rpc HoldSeats (HoldRequest) returns (HoldResponse);
+
+  // A3: read-only twin of HTTP GET /showtimes/{showtime_id}.
+  // Used as the gRPC test traffic for load balancing, because it can be
+  // called thousands of times without running out of seats.
+  rpc GetShowtime (GetShowtimeRequest) returns (GetShowtimeResponse);
+}
+
+message HoldRequest {
+  int32 showtime_id = 1;
+  repeated int32 seat_ids = 2;
+  string user_id = 3;
+}
+
+message HoldResponse {
+  repeated int32 held_seat_ids = 1;
+  int32 expires_in_seconds = 2;
+  string request_id = 3;
+}
+
+message GetShowtimeRequest {
+  int32 showtime_id = 1;
+}
+
+message Seat {
+  int32 id = 1;
+  string seat_label = 2;
+  string status = 3;
+}
+
+message GetShowtimeResponse {
+  int32 showtime_id = 1;
+  int32 movie_id = 2;
+  string starts_at = 3;
+  repeated Seat seats = 4;
+  string request_id = 5;
+  string replica = 6;   // which replica answered (A/B/C)
+}

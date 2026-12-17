@@ -8,17 +8,29 @@ DB_PATH = os.getenv("DB_PATH", "/data/booking.db")
 
 
 def get_conn():
+    # timeout=10: if another replica is writing, wait up to 10s for the lock
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # A3: WAL lets readers on one replica keep reading while another replica writes
+    conn.execute("PRAGMA journal_mode=WAL")
     return conn
 
 
 @contextmanager
-def db_cursor(commit=False):
+def db_cursor(commit=False, immediate=False):
+    """
+    immediate=True (A3): take SQLite's write lock at the START of the
+    transaction ("BEGIN IMMEDIATE"). Use it for check-then-write code such as
+    holding seats: while one replica is checking "is this seat free?" and
+    then marking it held, no other replica can do the same for that seat.
+    Without it, two replicas could both see "free" and both hold the seat.
+    """
     conn = get_conn()
     try:
         cur = conn.cursor()
+        if immediate:
+            cur.execute("BEGIN IMMEDIATE")
         yield cur
         if commit:
             conn.commit()
@@ -28,7 +40,10 @@ def db_cursor(commit=False):
 
 def init_db():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    with db_cursor(commit=True) as cur:
+    # A3: all three replicas start at the same time and all run this.
+    # immediate=True makes them take turns, so the seed data below is
+    # inserted once, not three times.
+    with db_cursor(commit=True, immediate=True) as cur:
         cur.execute("""
             CREATE TABLE IF NOT EXISTS movies (
                 id INTEGER PRIMARY KEY,

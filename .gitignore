@@ -1,0 +1,3 @@
+__pycache__/
+*.pyc
+clients/booking_pb2*.py

@@ -1,36 +1,48 @@
-version: "3.8"
+# A3: fixed project name so containers are always movie-booking-app-1/2/3
+name: movie-booking
 
 services:
-  api:
+  # A3: ONE service, scaled to 3 copies (replicas A, B, C).
+  # Compose names them movie-booking-app-1, -2, -3. Each runs HTTP (8000)
+  # AND gRPC (50051) in one process. No host ports: clients go through Envoy.
+  app:
     build: ./app
-    container_name: movie-booking-api
-    ports:
-      - "8000:8000"
+    deploy:
+      replicas: 3            # same as: docker compose up --scale app=3
+    expose:
+      - "8000"
+      - "50051"
     environment:
       - DB_PATH=/data/booking.db
       - FAULT_ENABLED=false
       - FAULT_EVERY_N=5
       - FAULT_DELAY_SECONDS=0.5
     volumes:
-      - api_data:/data
+      - api_data:/data       # ONE SQLite file shared by all replicas
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
 
-  grpc:
-    build: ./grpc-service
-    container_name: movie-booking-grpc
-    ports:
-      - "50051:50051"
-      - "8001:8001"
-    environment:
-      - DB_PATH=/data/booking.db
+  # A3: the load balancer. Clients use the same ports as before
+  # (8000 HTTP, 50051 gRPC), so the A2 clients still work unchanged.
+  # Which routing setup is used = the file named by ENVOY_CONFIG
+  # (default a-only).
+  envoy:
+    image: envoyproxy/envoy:v1.31.2
+    container_name: envoy
+        # --file-flush-interval-msec 1000: write the access log every second
+    # (default is every 10 s, which delays logs reaching Kibana)
+    command: ["envoy", "-c", "/etc/envoy/envoy.yaml", "--log-level", "warn", "--file-flush-interval-msec", "1000"]
     volumes:
-      - api_data:/data
+      - ./envoy/${ENVOY_CONFIG:-a-only}.yaml:/etc/envoy/envoy.yaml:ro
+    ports:
+      - "8000:8000"     # HTTP  -> replicas
+      - "50051:50051"   # gRPC  -> replicas
+      - "9901:9901"     # Envoy admin + /stats/prometheus
     depends_on:
-      - api
+      - app
 
   prometheus:
     image: prom/prometheus:v2.54.1
@@ -41,7 +53,7 @@ services:
     ports:
       - "9090:9090"
     depends_on:
-      - api
+      - app
       - node-exporter
 
   node-exporter:
@@ -98,7 +110,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     depends_on:
       - elasticsearch
-      - api
+      - app
 
 volumes:
   api_data:

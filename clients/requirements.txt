@@ -1,0 +1,5 @@
+# Client-side tools (run on your laptop, not in Docker)
+grpcio
+grpcio-tools
+requests
+aiohttp

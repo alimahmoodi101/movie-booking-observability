@@ -1,0 +1,59 @@
+{
+  "label": "D2b-lr-slowB",
+  "runs": [
+    {
+      "interface": "http",
+      "target_rps": 20,
+      "duration_s": 60,
+      "achieved_send_rps": 20.01,
+      "requests_sent": 1200,
+      "successes": 1200,
+      "failures": 0,
+      "error_rate_pct": 0.0,
+      "failures_by_status": {},
+      "client_mean_ms": 48.3,
+      "client_p50_ms": 7.2,
+      "client_p95_ms": 209.0,
+      "client_max_ms": 264.6,
+      "replica_counts": {
+        "A": 483,
+        "B": 239,
+        "C": 478
+      },
+      "replica_share_pct": {
+        "A": 40.2,
+        "B": 19.9,
+        "C": 39.8
+      },
+      "started_at_utc": "2026-11-09T09:26:10+00:00",
+      "ended_at_utc": "2026-11-09T09:27:10+00:00"
+    },
+    {
+      "interface": "grpc",
+      "target_rps": 20,
+      "duration_s": 60,
+      "achieved_send_rps": 20.01,
+      "requests_sent": 1200,
+      "successes": 1200,
+      "failures": 0,
+      "error_rate_pct": 0.0,
+      "failures_by_status": {},
+      "client_mean_ms": 47.6,
+      "client_p50_ms": 7.5,
+      "client_p95_ms": 208.5,
+      "client_max_ms": 261.2,
+      "replica_counts": {
+        "A": 475,
+        "B": 235,
+        "C": 490
+      },
+      "replica_share_pct": {
+        "A": 39.6,
+        "B": 19.6,
+        "C": 40.8
+      },
+      "started_at_utc": "2026-11-09T09:26:10+00:00",
+      "ended_at_utc": "2026-11-09T09:27:10+00:00"
+    }
+  ]
+}

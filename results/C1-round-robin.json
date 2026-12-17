@@ -1,0 +1,57 @@
+{
+  "label": "C1-round-robin",
+  "runs": [
+    {
+      "interface": "http",
+      "target_rps": 20,
+      "duration_s": 60,
+      "achieved_send_rps": 20.01,
+      "requests_sent": 1200,
+      "successes": 1200,
+      "failures": 0,
+      "error_rate_pct": 0.0,
+      "failures_by_status": {},
+      "client_p50_ms": 7.5,
+      "client_p95_ms": 18.3,
+      "client_max_ms": 35.2,
+      "replica_counts": {
+        "A": 400,
+        "B": 400,
+        "C": 400
+      },
+      "replica_share_pct": {
+        "A": 33.3,
+        "B": 33.3,
+        "C": 33.3
+      },
+      "started_at_utc": "2026-11-09T08:40:16+00:00",
+      "ended_at_utc": "2026-11-09T08:41:16+00:00"
+    },
+    {
+      "interface": "grpc",
+      "target_rps": 20,
+      "duration_s": 60,
+      "achieved_send_rps": 20.01,
+      "requests_sent": 1200,
+      "successes": 1200,
+      "failures": 0,
+      "error_rate_pct": 0.0,
+      "failures_by_status": {},
+      "client_p50_ms": 6.9,
+      "client_p95_ms": 16.8,
+      "client_max_ms": 61.2,
+      "replica_counts": {
+        "A": 400,
+        "B": 400,
+        "C": 400
+      },
+      "replica_share_pct": {
+        "A": 33.3,
+        "B": 33.3,
+        "C": 33.3
+      },
+      "started_at_utc": "2026-11-09T08:40:16+00:00",
+      "ended_at_utc": "2026-11-09T08:41:16+00:00"
+    }
+  ]
+}
